@@ -86,6 +86,10 @@ def row_to_dict(row):
     return dict(row) if row is not None else None
 
 
+def escape_like(value: str) -> str:
+    return value.replace("\\", r"\\").replace("%", r"\%").replace("_", r"\_")
+
+
 class SyncState:
     def __init__(self, db_path):
         self.db_path = db_path
@@ -337,14 +341,15 @@ class SyncState:
 
     def remove_subtree(self, path):
         prefix = path.rstrip("/") + "/"
+        like_prefix = escape_like(prefix) + "%"
         with self.lock:
             self.conn.execute(
-                "DELETE FROM entries WHERE path = ? OR path LIKE ?",
-                (path, prefix + "%"),
+                r"DELETE FROM entries WHERE path = ? OR path LIKE ? ESCAPE '\'",
+                (path, like_prefix),
             )
             self.conn.execute(
-                "DELETE FROM pending_ops WHERE path = ? OR path LIKE ? OR target_path = ? OR target_path LIKE ?",
-                (path, prefix + "%", path, prefix + "%"),
+                r"DELETE FROM pending_ops WHERE path = ? OR path LIKE ? ESCAPE '\' OR target_path = ? OR target_path LIKE ? ESCAPE '\'",
+                (path, like_prefix, path, like_prefix),
             )
             self.conn.commit()
 
@@ -353,6 +358,7 @@ class SyncState:
         if not entries:
             return
         prefix = oldpath.rstrip("/") + "/"
+        like_prefix = escape_like(prefix) + "%"
         with self.lock:
             for entry in entries:
                 current = entry["path"]
@@ -361,14 +367,14 @@ class SyncState:
                 updated_parent = os.path.dirname(updated) or "/"
                 dirty = 1 if (root_dirty and current == oldpath) else entry["dirty"]
                 self.conn.execute(
-                    """
+                    r"""
                     UPDATE entries
                     SET path = ?,
                         parent_path = ?,
                         dirty = ?,
                         synced_path = CASE
                             WHEN ? = 1 AND synced_path = ? THEN ?
-                            WHEN ? = 1 AND synced_path LIKE ? THEN ? || substr(synced_path, ?)
+                            WHEN ? = 1 AND synced_path LIKE ? ESCAPE '\' THEN ? || substr(synced_path, ?)
                             ELSE synced_path
                         END
                     WHERE path = ?
@@ -381,35 +387,35 @@ class SyncState:
                         oldpath,
                         newpath,
                         int(update_synced),
-                        prefix + "%",
+                        like_prefix,
                         newpath.rstrip("/") + "/",
                         len(prefix) + 1,
                         current,
                     ),
                 )
             self.conn.execute(
-                """
+                r"""
                 UPDATE pending_ops
                 SET path = CASE
                     WHEN path = ? THEN ?
-                    WHEN path LIKE ? THEN ? || substr(path, ?)
+                    WHEN path LIKE ? ESCAPE '\' THEN ? || substr(path, ?)
                     ELSE path
                 END,
                 target_path = CASE
                     WHEN target_path = ? THEN ?
-                    WHEN target_path LIKE ? THEN ? || substr(target_path, ?)
+                    WHEN target_path LIKE ? ESCAPE '\' THEN ? || substr(target_path, ?)
                     ELSE target_path
                 END
                 """,
                 (
                     oldpath,
                     newpath,
-                    prefix + "%",
+                    like_prefix,
                     newpath.rstrip("/") + "/",
                     len(prefix) + 1,
                     oldpath,
                     newpath,
-                    prefix + "%",
+                    like_prefix,
                     newpath.rstrip("/") + "/",
                     len(prefix) + 1,
                 ),
@@ -418,9 +424,10 @@ class SyncState:
 
     def mark_synced_subtree(self, path):
         prefix = path.rstrip("/") + "/"
+        like_prefix = escape_like(prefix) + "%"
         with self.lock:
             self.conn.execute(
-                """
+                r"""
                 UPDATE entries
                 SET synced_path = path,
                     dirty = CASE
@@ -432,9 +439,9 @@ class SyncState:
                         ELSE tombstone
                     END,
                     last_synced_at = ?
-                WHERE path = ? OR path LIKE ?
+                WHERE path = ? OR path LIKE ? ESCAPE '\'
                 """,
-                (path, path, int(time.time()), path, prefix + "%"),
+                (path, path, int(time.time()), path, like_prefix),
             )
             self.conn.commit()
 
@@ -510,14 +517,15 @@ class SyncState:
 
     def _fetch_subtree(self, path):
         prefix = path.rstrip("/") + "/"
+        like_prefix = escape_like(prefix) + "%"
         with self.lock:
             rows = self.conn.execute(
-                """
+                r"""
                 SELECT * FROM entries
-                WHERE path = ? OR path LIKE ?
+                WHERE path = ? OR path LIKE ? ESCAPE '\'
                 ORDER BY LENGTH(path) ASC, path ASC
                 """,
-                (path, prefix + "%"),
+                (path, like_prefix),
             ).fetchall()
         return [self._decode_entry(dict(row)) for row in rows]
 
